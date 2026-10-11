@@ -1,4 +1,5 @@
 import { json, type RequestEvent } from '@sveltejs/kit';
+import { dev } from '$app/environment';
 import { CONTENT_PREVIEW_MAX_FILE_SIZE } from '$stylist/server/const/value/content-preview-max-file-size';
 import manifest from '$stylist/domain/data/json/domain-page-manifest/index.json';
 import { resolveComponentDescriptor } from '$stylist/domain/function/resolve/component-descriptor';
@@ -141,6 +142,35 @@ export class DomainManager {
 
 		if (!relativeLibPath) {
 			return null;
+		}
+
+		if (dev) {
+			// Dev reads the physical owner of the domain, so new files show up without
+			// rebuilding the /generated/lib-source mirror or restarting the server.
+			// `dev` is false in builds, so this block and its node: imports are dropped.
+			const [{ readFile }, { join, relative }, { cwd }, { pathToFileURL }] = await Promise.all([
+				import('node:fs/promises'),
+				import('node:path'),
+				import('node:process'),
+				import('node:url')
+			]);
+			const root = cwd();
+			const { moduleSources, SERVER_DOMAINS } = await import(
+				/* @vite-ignore */ pathToFileURL(join(root, 'scripts/prepare-module-sources.mjs')).href
+			);
+			const [domain, ...rest] = relativeLibPath.split('/');
+			// Same boundary as the mirror: no server code, no hidden files such as .git.
+			if (SERVER_DOMAINS.includes(domain) || rest.some((segment) => segment.startsWith('.')))
+				return null;
+			const owners: Record<string, string> = moduleSources(root, { modules: 'all', exclude: '' });
+			const base = owners[domain] ?? join(root, 'src/lib', domain);
+			const file = join(base, ...rest);
+			if (relative(base, file).startsWith('..')) return null;
+			try {
+				return await readFile(file, 'utf8');
+			} catch {
+				return null;
+			}
 		}
 
 		const assetUrl = new URL(toLibSourceAssetUrl(relativeLibPath), event.url.origin);
